@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Behavioral Data Collector</title>
+    <style>
+        body { font-family: sans-serif; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px; }
+        #mouse-area { height: 400px; border: 2px dashed #ccc; background: #f9f9f9; padding: 10px; user-select: none; }
+        textarea { width: 100%; height: 400px; font-size: 1.2em; }
+        h3 { margin-top: 0; }
+        /* --- Phase 3: Status Dashboard --- */
+        #status-panel {
+            grid-column: 1 / -1; /* Span full width */
+            border: 2px solid #000;
+            padding: 10px;
+        }
+        #score-display {
+            font-size: 3em;
+            font-weight: bold;
+            text-align: center;
+            padding: 20px;
+            border-radius: 5px;
+            color: white;
+            transition: background-color 0.5s;
+        }
+        .TRUSTED { background-color: #28a745; }
+        .SUSPICIOUS { background-color: #ffc107; }
+        .ANOMALY { background-color: #dc3545; }
+    </style>
+</head>
+<body>
+    <div id="status-panel">
+        <h3>Live Trust Score</h3>
+        <div id="score-display" class="TRUSTED">100%</div>
+    </div>
+
+    <div>
+        <h3>Typing Area</h3>
+        <p>Type normally in the box below.</p>
+        <textarea id="typing-area" placeholder="Start typing here..."></textarea>
+    </div>
+    <div>
+        <h3>Mouse Movement Area</h3>
+        <p>Move your mouse around in this box.</p>
+        <div id="mouse-area"></div>
+    </div>
+
+    <script>
+        // --- CONFIGURATION ---
+        // NEW API Endpoint for Phase 3
+        const API_URL = "http://127.0.0.1:5000/check_behavior"; 
+        const BATCH_INTERVAL_MS = 5000; // Send data every 5 seconds
+        const USER_ID = "test_user_1"; 
+
+        let behavioralDataBatch = [];
+        const typingArea = document.getElementById("typing-area");
+        let keyEvents = {};
+        const mouseArea = document.getElementById("mouse-area");
+        let lastMove = { x: 0, y: 0, time: 0 };
+        
+        // --- Phase 3: Get Status Display ---
+        const scoreDisplay = document.getElementById("score-display");
+
+        // --- 1. KEYSTROKE DYNAMICS (Unchanged) ---
+        typingArea.addEventListener("keydown", (e) => {
+            if (e.key === "Shift" || e.key === "Control" || e.key === "Alt") return;
+            if (!keyEvents[e.key]) {
+                keyEvents[e.key] = { start: e.timeStamp };
+            }
+        });
+        typingArea.addEventListener("keyup", (e) => {
+            if (!keyEvents[e.key]) return;
+            const eventTime = e.timeStamp;
+            const startTime = keyEvents[e.key].start;
+            const dwellTime = eventTime - startTime;
+            const lastEvent = behavioralDataBatch.length > 0 ? behavioralDataBatch[behavioralDataBatch.length - 1] : null;
+            const flightTime = lastEvent ? startTime - lastEvent.timestamp : 0;
+            behavioralDataBatch.push({
+                type: "key", key: e.key, dwell_time: dwellTime,
+                flight_time: flightTime, timestamp: eventTime,
+            });
+            delete keyEvents[e.key];
+        });
+
+        // --- 2. MOUSE DYNAMICS (Unchanged) ---
+        mouseArea.addEventListener("mousemove", (e) => {
+            const eventTime = e.timeStamp;
+            if (lastMove.time === 0) {
+                lastMove = { x: e.offsetX, y: e.offsetY, time: eventTime };
+                return;
+            }
+            const deltaX = e.offsetX - lastMove.x;
+            const deltaY = e.offsetY - lastMove.y;
+            const deltaTime = eventTime - lastMove.time;
+            const distance = Math.sqrt(deltaX**2 + deltaY**2);
+            const velocity = deltaTime > 0 ? distance / deltaTime : 0; 
+            behavioralDataBatch.push({
+                type: "mouse", x: e.offsetX, y: e.offsetY,
+                velocity: velocity, timestamp: eventTime,
+            });
+            lastMove = { x: e.offsetX, y: e.offsetY, time: eventTime };
+        });
+
+        // --- 3. BATCH SENDER (MODIFIED FOR PHASE 3) ---
+        setInterval(() => {
+            if (behavioralDataBatch.length === 0) {
+                console.log("No new data. User is idle.");
+                // We can assume idle is trusted, or just not send.
+                // Let's send an empty batch to check.
+            }
+
+            console.log(`Sending batch of ${behavioralDataBatch.length} events...`);
+            
+            fetch(API_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    user_id: USER_ID,
+                    events: behavioralDataBatch,
+                }),
+            })
+            .then(response => response.json())
+            .then(data => {
+                // --- THIS IS THE LIVE UPDATE ---
+                console.log("Server response:", data);
+                if (data.status === "success") {
+                    const trustPercent = (data.trust_score * 100).toFixed(0);
+                    const level = data.level; // TRUSTED, SUSPICIOUS, or ANOMALY
+                    
+                    // Update the display text
+                    scoreDisplay.innerText = `${trustPercent}%`;
+                    
+                    // Update the display color
+                    scoreDisplay.className = ""; // Clear old classes
+                    scoreDisplay.classList.add(level); // Add new one
+                }
+            })
+            .catch(error => console.error("Error sending data:", error));
+
+            // Clear the batch for the next interval
+            behavioralDataBatch = [];
+
+        }, BATCH_INTERVAL_MS);
+    </script>
+</body>
+</html>
